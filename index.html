@@ -4,6 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>在庫管理</title>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -430,7 +432,10 @@
 <!-- ════ HEADER ════ -->
 <div class="header">
   <div class="header-title">📦 在庫管理</div>
-  <div class="header-date" id="headerDate"></div>
+  <div style="display:flex;align-items:center;gap:12px">
+    <div id="syncStatus" style="font-size:12px;opacity:.85"></div>
+    <div class="header-date" id="headerDate"></div>
+  </div>
 </div>
 
 <!-- ════ STATS ════ -->
@@ -584,29 +589,66 @@ const LS_MOVEMENTS = 'inv_movements_v1';
 const LS_SETTINGS  = 'inv_settings_v1';
 
 // ════════════════════════════════════════════════════════
+//  FIREBASE
+// ════════════════════════════════════════════════════════
+firebase.initializeApp({
+  apiKey:            "AIzaSyBjtEsTsqNSdlk_xaSYcaeBMFIenq6AiwU",
+  authDomain:        "zaiko-b5d71.firebaseapp.com",
+  projectId:         "zaiko-b5d71",
+  storageBucket:     "zaiko-b5d71.firebasestorage.app",
+  messagingSenderId: "83897824932",
+  appId:             "1:83897824932:web:99b2ddd00c98384b9f1831"
+});
+const db      = firebase.firestore();
+const DOC_REF = db.collection('zaiko').doc('main');
+let _lastSaveAt = 0; // 自分のsave直後のonSnapshot更新を無視するため
+
+// ════════════════════════════════════════════════════════
 //  INIT
 // ════════════════════════════════════════════════════════
-function init() {
+async function init() {
+  updateHeaderDate();
+  setSyncStatus('connecting');
+
+  // まずlocalStorageから即時表示（高速起動）
   const sp = localStorage.getItem(LS_PRODUCTS);
   const sm = localStorage.getItem(LS_MOVEMENTS);
-
-  if (sp) {
-    state.products  = JSON.parse(sp);
-  } else {
-    // サンプルデータ
-    state.products = [
-      { id: uid(), name: 'アルコール消毒液', unit: 'L',  stock: 5,  minStock: 3,  dailyUsage: 0.5 },
-      { id: uid(), name: '使い捨て手袋',     unit: '箱', stock: 2,  minStock: 5,  dailyUsage: 0.3 },
-      { id: uid(), name: 'コピー用紙',       unit: '冊', stock: 20, minStock: 5,  dailyUsage: 1   },
-    ];
-  }
-  if (sm) state.movements = JSON.parse(sm);
-
   const ss = localStorage.getItem(LS_SETTINGS);
-  if (ss) state.settings = { ...state.settings, ...JSON.parse(ss) };
-
-  updateHeaderDate();
+  if (sp) state.products  = JSON.parse(sp);
+  if (sm) state.movements = JSON.parse(sm);
+  if (ss) state.settings  = { ...state.settings, ...JSON.parse(ss) };
   render();
+
+  // Firestoreをリアルタイム監視
+  DOC_REF.onSnapshot((doc) => {
+    setSyncStatus('ok');
+    if (Date.now() - _lastSaveAt < 3000) return; // 自分のsave起因は無視
+    if (!doc.exists) return;
+    const data = doc.data();
+    if (data.products)  state.products  = data.products;
+    if (data.movements) state.movements = data.movements;
+    if (data.settings)  state.settings  = { ...state.settings, ...data.settings };
+    // localStorageキャッシュも更新
+    localStorage.setItem(LS_PRODUCTS,  JSON.stringify(state.products));
+    localStorage.setItem(LS_MOVEMENTS, JSON.stringify(state.movements));
+    localStorage.setItem(LS_SETTINGS,  JSON.stringify(state.settings));
+    render();
+    showToast('🔄 別のデバイスからデータが更新されました');
+  }, () => {
+    setSyncStatus('error');
+  });
+}
+
+function setSyncStatus(status) {
+  const el = document.getElementById('syncStatus');
+  if (!el) return;
+  const map = {
+    connecting: '⏳ 接続中',
+    ok:         '☁ 同期済み',
+    saving:     '💾 保存中...',
+    error:      '⚠ オフライン',
+  };
+  el.textContent = map[status] || '';
 }
 
 function updateHeaderDate() {
@@ -623,10 +665,25 @@ function uid() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2,6);
 }
 
-function save() {
+async function save() {
+  // localStorageにも保存（オフライン時のキャッシュ）
   localStorage.setItem(LS_PRODUCTS,  JSON.stringify(state.products));
   localStorage.setItem(LS_MOVEMENTS, JSON.stringify(state.movements));
   localStorage.setItem(LS_SETTINGS,  JSON.stringify(state.settings));
+  // Firestoreに保存
+  _lastSaveAt = Date.now();
+  setSyncStatus('saving');
+  try {
+    await DOC_REF.set({
+      products:  state.products,
+      movements: state.movements,
+      settings:  state.settings,
+    });
+    setSyncStatus('ok');
+  } catch(e) {
+    setSyncStatus('error');
+    showToast('⚠ クラウド保存に失敗しました（オフライン）');
+  }
 }
 
 function esc(s) {
